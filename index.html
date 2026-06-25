@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>KALEİÇİ - Core Siege</title>
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+        }
+        body {
+            background: #1a1a2e;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            font-family: 'Arial', sans-serif;
+        }
+        #gameContainer {
+            background: #16213e;
+            padding: 20px;
+            border-radius: 20px;
+            box-shadow: 0 0 50px rgba(0, 255, 255, 0.3);
+            position: relative;
+        }
+        canvas {
+            display: block;
+            margin: 0 auto;
+            border-radius: 12px;
+            cursor: crosshair;
+            background: #0f3460;
+        }
+        #ui {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            padding: 15px 10px 5px 10px;
+            color: #fff;
+            font-size: 18px;
+            font-weight: bold;
+            text-shadow: 0 0 10px rgba(0, 255, 255, 0.5);
+        }
+        #ui div {
+            background: rgba(0, 0, 0, 0.5);
+            padding: 8px 18px;
+            border-radius: 30px;
+            border: 2px solid #00d4ff;
+        }
+        #ui .powerup-indicator {
+            border-color: #ff6b6b;
+            color: #ff6b6b;
+        }
+        #ui .powerup-indicator.active {
+            background: #ff6b6b;
+            color: #fff;
+            border-color: #fff;
+        }
+        #controls {
+            color: #aaa;
+            font-size: 14px;
+            text-align: center;
+            padding: 8px;
+            border-top: 1px solid #333;
+            margin-top: 8px;
+        }
+        #controls span {
+            color: #00d4ff;
+            font-weight: bold;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="gameContainer">
+        <div id="ui">
+            <div>❤️ <span id="lives">5</span></div>
+            <div>🎯 Skor: <span id="score">0</span></div>
+            <div>🌊 Dalga: <span id="wave">1</span></div>
+            <div id="powerupDisplay" class="powerup-indicator">⚡ Yok</div>
+        </div>
+        <canvas id="gameCanvas" width="700" height="700"></canvas>
+        <div id="controls">
+            <span>🖱️</span> Fare ile nişan al → <span>🖱️ Tıkla</span> ateş et | 
+            <span>🔄</span> Aynı renk 3'lü grupları patlat!
+        </div>
+    </div>
+
+    <script>
+        // ============================================================
+        //  KALEİÇİ - CORE SIEGE (Prototip)
+        //  Tüm mantık tek dosyada!
+        // ============================================================
+
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const W = 700,
+            H = 700;
+
+        // ---- UI Elementleri ----
+        const livesSpan = document.getElementById('lives');
+        const scoreSpan = document.getElementById('score');
+        const waveSpan = document.getElementById('wave');
+        const powerupDisplay = document.getElementById('powerupDisplay');
+
+        // ---- Oyun Değişkenleri ----
+        let gameOver = false;
+        let lives = 5;
+        let score = 0;
+        let wave = 1;
+        let mouseX = W / 2,
+            mouseY = H / 2;
+        let canShoot = true;
+        let shootCooldown = 0;
+        const SHOOT_DELAY = 18; // frame
+
+        // ---- Power-Up Durumu ----
+        let activePowerup = null; // 'fireball', 'slow', 'multishot', 'heavy', 'wildcard'
+        let powerupTimer = 0;
+        let powerupMaxTimer = 0;
+        let multiShotAngleOffset = 0;
+
+        // ---- Blok (Top) Sistemi ----
+        const COLORS = ['#ff4757', '#2ed573', '#1e90ff', '#ffa502', '#a29bfe'];
+        const COLOR_NAMES = ['Kırmızı', 'Yeşil', 'Mavi', 'Sarı', 'Mor'];
+        let balls = [];
+        let ballRadius = 18;
+        let baseSpeed = 0.6;
+        let currentSpeed = baseSpeed;
+
+        // ---- Spiral Parametreleri ----
+        const centerX = W / 2;
+        const centerY = H / 2;
+        const maxRadius = 320;
+        const minRadius = 40;
+        const turns = 3.2; // spiral dönüş sayısı
+
+        // ---- Mermiler ----
+        let bullets = [];
+
+        // ---- Patlama Efektleri ----
+        let explosions = [];
+
+        // ============================================================
+        //  1. SPİRAL MATEMATİĞİ
+        // ============================================================
+        function getSpiralPosition(t) {
+            // t: 0 (dış) -> 1 (iç)
+            const r = maxRadius - (maxRadius - minRadius) * t;
+            const angle = t * turns * 2 * Math.PI;
+            return {
+                x: centerX + r * Math.cos(angle),
+                y: centerY + r * Math.sin(angle),
+                r: r,
+                angle: angle
+            };
+        }
+
+        // Bir blok zincirinde kaçıncı sırada olduğunu bul
+        function getBallIndex(ball) {
+            return balls.indexOf(ball);
+        }
+
+        // Belirli bir pozisyondaki bloklar (aynı renk kontrolü)
+        function getNeighbors(ball) {
+            const idx = getBallIndex(ball);
+            if (idx === -1) return [];
+            const neighbors = [];
+            const color = ball.color;
+            // Geriye bak
+            for (let i = idx - 1; i >= 0; i--) {
+                if (balls[i].color === color) neighbors.push(balls[i]);
+                else break;
+            }
+            // İleriye bak
+            for (let i = idx + 1; i < balls.length; i++) {
+                if (balls[i].color === color) neighbors.push(balls[i]);
+                else break;
+            }
+            return neighbors;
+        }
+
+        // ============================================================
+        //  2. BLOK (ZİNCİR) OLUŞTURMA
+        // ============================================================
+        function generateWave() {
+            const count = 12 + wave * 4; // Her dalga daha fazla blok
+            const newBalls = [];
+            for (let i = 0; i < count; i++) {
+                const t = i / count; // 0'dan 1'e
+                const colorIdx = Math.floor(Math.random() * COLORS.length);
+                newBalls.push({
+                    t: t,
+                    color: COLORS[colorIdx],
+                    colorIdx: colorIdx,
+                    radius: ballRadius,
+                    health: 1, // normal blok
+                    isShield: false,
+                    isSpeedster: false,
+                    isSlime: false,
+                });
+            }
+            // Bazı özel bloklar ekleyelim (her dalgada rastgele)
+            for (let i = 0; i < newBalls.length; i++) {
+                const rnd = Math.random();
+                if (rnd < 0.08 && wave > 2) { // %8 ihtimal
+                    newBalls[i].isShield = true;
+                    newBalls[i].health = 2;
+                    newBalls[i].color = '#888';
+                    newBalls[i].colorIdx = -1;
+                } else if (rnd < 0.12 && wave > 3) {
+                    newBalls[i].isSpeedster = true;
+                } else if (rnd < 0.15 && wave > 1) {
+                    newBalls[i].isSlime = true;
+                    newBalls[i].color = '#ff6b81';
+                    newBalls[i].colorIdx = 0;
+                }
+            }
+            balls = newBalls;
+            currentSpeed = baseSpeed + wave * 0.04;
+            // Power-up süresini sıfırla
+            activePowerup = null;
+            powerupTimer = 0;
+            updatePowerupUI();
+        }
+
+        // ============================================================
+        //  3. ATEŞ ETME (TOP ATIŞI)
+        // ============================================================
+        function shoot() {
+            if (gameOver || !canShoot) return;
+
+            const dx = mouseX - centerX;
+            const dy = mouseY - centerY;
+            const dist = Math.sqrt(dx * dx + dy * dy);
+            if (dist < 30) return; // Merkeze çok yakın atış yapma
+
+            const angle = Math.atan2(dy, dx);
+
+            // Multi-shot (3 mermi)
+            if (activePowerup === 'multishot') {
+                for (let i = -1; i <= 1; i++) {
+                    const a = angle + i * 0.2;
+                    bullets.push({
+                        x: centerX + 30 * Math.cos(a),
+                        y: centerY + 30 * Math.sin(a),
+                        vx: 8 * Math.cos(a),
+                        vy: 8 * Math.sin(a),
+                        radius: 6,
+                        damage: 1,
+                        isWildcard: false,
+                        isFireball: false,
+                        isHeavy: false,
+                        life: 120 // mermi ömrü
+                    });
+                }
+                canShoot = false;
+                setTimeout(() => canShoot = true, 300);
+                return;
+            }
+
+            // Normal atış veya özel güçler
+            let damage = 1;
+            let isFireball = (activePowerup === 'fireball');
+            let isHeavy = (activePowerup === 'heavy');
+            let isWildcard = (activePowerup === 'wildcard');
+
+            bullets.push({
+                x: centerX + 30 * Math.cos(angle),
+                y: centerY + 30 * Math.sin(angle),
+                vx: 8 * Math.cos(angle),
+                vy: 8 * Math.sin(angle),
+                radius: isFireball ? 10 : 6,
+                damage: isHeavy ? 3 : 1,
+                isWildcard: isWildcard,
+                isFireball: isFireball,
+                isHeavy: isHeavy,
+                life: 120
+            });
+
+            // Eğer Wildcard kullanıldıysa, bir sonraki atış için devre dışı
+            if (isWildcard) {
+                activePowerup = null;
+                updatePowerupUI();
+            }
+
+            canShoot = false;
+            setTimeout(() => canShoot = true, 200);
+        }
+
+        // ============================================================
+        //  4. ÇARPIŞMA VE PATLAMA MANTIĞI
+        // ============================================================
+        function handleCollisions() {
+            for (let bIdx = bullets.length - 1; bIdx >= 0; bIdx--) {
+                const bullet = bullets[bIdx];
+                if (bullet.life <= 0) {
+                    bullets.splice(bIdx, 1);
+                    continue;
+                }
+
+                let hit = false;
+                for (let ballIdx = balls.length - 1; ballIdx >= 0; ballIdx--) {
+                    const ball = balls[ballIdx];
+                    const pos = getSpiralPosition(ball.t);
+                    const dx = bullet.x - pos.x;
+                    const dy = bullet.y - pos.y;
+                    const dist = Math.sqrt(dx * dx + dy * dy);
+
+                    if (dist < ball.radius + bullet.radius) {
+                        // VURDUK!
+                        hit = true;
+
+                        // Hasar ver
+                        ball.health -= bullet.damage;
+
+                        // Eğer Fireball ise çevredeki 2 bloğa da hasar
+                        if (bullet.isFireball) {
+                            const idx = getBallIndex(ball);
+                            for (let i = -2; i <= 2; i++) {
+                                const target = balls[idx + i];
+                                if (target && target !== ball) {
+                                    target.health -= 1;
+                                    if (target.health <= 0) {
+                                        destroyBall(target);
+                                    }
+                                }
+                            }
+                        }
+
+                        // Eğer Heavy ise ve çelik bloksa tek atar (zaten damage 3)
+                        if (bullet.isHeavy && ball.isShield) {
+                            // Ekstra etki: patlama
+                            createExplosion(pos.x, pos.y, '#ff6b6b', 20);
+                        }
+
+                        // Blok öldü mü?
+                        if (ball.health <= 0) {
+                            destroyBall(ball);
+                        } else {
+                            // Çelik blok vurulduysa renk değiştir
+                            if (ball.isShield) {
+                                ball.color = '#aaa';
+                            }
+                        }
+
+                        // Mermiyi yok et
+                        bullets.splice(bIdx, 1);
+                        break;
+                    }
+                }
+
+                // Mermi yaşlanması
+                if (!hit) {
+                    bullet.x += bullet.vx;
+                    bullet.y += bullet.vy;
+                    bullet.life--;
+                    // Ekran dışına çıkarsa sil
+                    if (bullet.x < -50 || bullet.x > W + 50 || bullet.y < -50 || bullet.y > H + 50) {
+                        bullets.splice(bIdx, 1);
+                    }
+                }
+            }
+        }
+
+        function destroyBall(ball) {
+            const idx = getBallIndex(ball);
+            if (idx === -1) return;
+
+            // Patlama efekti
+            const pos = getSpiralPosition(ball.t);
+            createExplosion(pos.x, pos.y, ball.color, 15);
+
+            // Skor ekle
+            let bonus = 10;
+            if (ball.isShield) bonus = 25;
+            if (ball.isSpeedster) bonus = 20;
+            if (ball.isSlime) bonus = 15;
+            score += bonus;
+            updateUI();
+
+            // Bloku kaldır
+            balls.splice(idx, 1);
+
+            // AYNI RENK KONTROLÜ - Zincirleme patlama!
+            checkChainReaction(idx);
+
+            // Power-Up düşürme şansı
+            if (Math.random() < 0.2) { // %20
+                dropPowerup(pos.x, pos.y);
+            }
+
+            // Eğer tüm bloklar yok olduysa sonraki dalga
+            if (balls.length === 0) {
+                setTimeout(() => {
+                    wave++;
+                    generateWave();
+                    updateUI();
+                }, 800);
+            }
+        }
+
+        function checkChainReaction(fromIdx) {
+            // Aynı renkteki komşuları bul ve patlat
+            if (fromIdx < 0 || fromIdx >= balls.length) return;
+
+            const color = balls[fromIdx].color;
+            let group = [];
+            // Geriye doğru
+            for (let i = fromIdx; i >= 0; i--) {
+                if (balls[i].color === color) group.push(i);
+                else break;
+            }
+            // İleriye doğru
+            for (let i = fromIdx + 1; i < balls.length; i++) {
+                if (balls[i].color === color) group.push(i);
+                else break;
+            }
+
+            // Eğer 3 veya daha fazla aynı renk varsa patlat
+            if (group.length >= 3) {
+                // Önce skor bonusu
+                const bonus = group.length * 5;
+                score += bonus;
+
+                // Patlatma efekti
+                group.forEach(idx => {
+                    const ball = balls[idx];
+                    const pos = getSpiralPosition(ball.t);
+                    createExplosion(pos.x, pos.y, ball.color, 20);
+                });
+
+                // Büyükten küçüğe sırala ki kayma sorunu olmasın
+                group.sort((a, b) => b - a);
+                group.forEach(idx => {
+                    if (idx < balls.length) {
+                        // Power-Up düşürme şansı (her patlayan blokta)
+                        if (Math.random() < 0.15) {
+                            const ball = balls[idx];
+                            const pos = getSpiralPosition(ball.t);
+                            dropPowerup(pos.x, pos.y);
+                        }
+                        balls.splice(idx, 1);
+                    }
+                });
+
+                // Tekrar kontrol et (çünkü yeni gruplar oluşabilir)
+                if (group.length > 0 && fromIdx < balls.length) {
+                    checkChainReaction(fromIdx);
+                }
+                updateUI();
+            }
+        }
+
+        // ============================================================
+        //  5. POWER-UP SİSTEMİ
+        // ============================================================
+        let powerups = [];
+
+        function dropPowerup(x, y) {
+            const types = ['fireball', 'slow', 'multishot', 'heavy', 'wildcard'];
+            const type = types[Math.floor(Math.random() * types.length)];
+            powerups.push({
+                x: x,
+                y: y,
+                type: type,
+                radius: 14,
+                life: 300, // 5 saniye sonra kaybolur (60fps * 5)
+                vy: -0.5, // hafif yukarı zıplama
+                angle: 0
+            });
+        }
+
+        function updatePowerups() {
+            for (let i = powerups.length - 1; i >= 0; i--) {
+                const p = powerups[i];
+                p.y += p.vy;
+                p.vy += 0.02; // yerçekimi
+                p.angle += 0.05;
+                p.life--;
+
+                // Merkeze (oyuncuya) yaklaşırsa topla
+                const dx = p.x - centerX;
+                const dy = p.y - centerY;
+                const dist = Math.sqrt(dx * dx + dy * dy);
+                if (dist < 40) {
+                    activatePowerup(p.type);
+                    createExplosion(p.x, p.y, '#ffd700', 25);
+                    powerups.splice(i, 1);
+                    continue;
+                }
+
+                if (p.life <= 0 || p.y > H + 50) {
+                    powerups.splice(i, 1);
+                }
+            }
+        }
+
+        function activatePowerup(type) {
+            activePowerup = type;
+            powerupTimer = 0;
+            switch (type) {
+                case 'fireball':
+                    powerupMaxTimer = 600; // 10 saniye
+                    break;
+                case 'slow':
+                    powerupMaxTimer = 480; // 8 saniye
+                    currentSpeed = baseSpeed * 0.4;
+                    break;
+                case 'multishot':
+                    powerupMaxTimer = 720; // 12 saniye
+                    break;
+                case 'heavy':
+                    powerupMaxTimer = 300; // 5 saniye
+                    break;
+                case 'wildcard':
+                    powerupMaxTimer = 1; // 1 atış
+                    break;
+                default:
+                    powerupMaxTimer = 300;
+            }
+            updatePowerupUI();
+        }
+
+        function updatePowerupUI() {
+            if (activePowerup) {
+                const names = {
+                    'fireball': '🔥 Alev',
+                    'slow': '🐢 Yavaş',
+                    'multishot': '⚡ 3'lü',
+                    'heavy': '🔨 Ağır',
+                    'wildcard': '🌈 Joker'
+                };
+                powerupDisplay.textContent = names[activePowerup] || '⚡ Aktif';
+                powerupDisplay.classList.add('active');
+            } else {
+                powerupDisplay.textContent = '⚡ Yok';
+                powerupDisplay.classList.remove('active');
+            }
+        }
+
+        function updatePowerupTimer() {
+            if (activePowerup) {
+                powerupTimer++;
+                if (powerupTimer >= powerupMaxTimer) {
+                    // Süre bitti
+                    if (activePowerup === 'slow') {
+                        currentSpeed = baseSpeed + wave * 0.04; // normale dön
+                    }
+                    activePowerup = null;
+                    updatePowerupUI();
+                }
+                // Power-up süresini göster (görsel geri bildirim)
+                const remaining = Math.ceil((powerupMaxTimer - powerupTimer) / 60);
+                if (remaining > 0 && activePowerup) {
+                    // UI'da süreyi göster
+                    const names = {
+                        'fireball': '🔥',
+                        'slow': '🐢',
+                        'multishot': '⚡',
+                        'heavy': '🔨',
+                        'wildcard': '🌈'
+                    };
+                    powerupDisplay.textContent = `${names[activePowerup] || '⚡'} ${remaining}s`;
+                }
+            }
+        }
+
+        // ============================================================
+        //  6. EFEKTLER ve GÖRSELLER
+        // ============================================================
+        function createExplosion(x, y, color, count = 15) {
+            for (let i = 0; i < count; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const speed = 1 + Math.random() * 3;
+                explosions.push({
+                    x: x,
+                    y: y,
+                    vx: Math.cos(angle) * speed,
+                    vy: Math.sin(angle) * speed,
+                    radius: 2 + Math.random() * 4,
+                    life: 30 + Math.random() * 20,
+                    color: color,
+                    maxLife: 50
+                });
+            }
+        }
+
+        function updateExplosions() {
+            for (let i = explosions.length - 1; i >= 0; i--) {
+                const e = explosions[i];
+                e.x += e.vx;
+                e.y += e.vy;
+                e.vx *= 0.98;
+                e.vy *= 0.98;
+                e.life--;
+                if (e.life <= 0) {
+                    explosions.splice(i, 1);
+                }
+            }
+        }
+
+        // ============================================================
+        //  7. OYUN DÖNGÜSÜ (UPDATE)
+        // ============================================================
+        function update() {
+            if (gameOver) return;
+
+            // ---- Blokları hareket ettir ----
+            const speedFactor = currentSpeed * 0.008;
+            for (let i = 0; i < balls.length; i++) {
+                const ball = balls[i];
+                // Speedster %50 daha hızlı
+                const spd = ball.isSpeedster ? speedFactor * 1.5 : speedFactor;
+                ball.t += spd;
+
+                // Merkeze ulaştı mı?
+                if (ball.t >= 1) {
+                    // Can kaybı
+                    lives--;
+                    updateUI();
+                    balls.splice(i, 1);
+                    i--;
+
+                    if (lives <= 0) {
+                        gameOver = true;
+                        alert('💀 Oyun Bitti! Skorun: ' + score + '\nTekrar denemek için sayfayı yenile.');
+                        return;
+                    }
+                    // Patlama efekti (kale hasarı)
+                    createExplosion(centerX, centerY, '#ff0000', 30);
+                    continue;
+                }
+            }
+
+            // ---- Eğer tüm bloklar bitti ve oyun bitmediyse ----
+            if (balls.length === 0 && !gameOver) {
+                // Dalga geçişi yukarıda zaten yapılıyor (destroyBall içinde)
+                // Ama eğer hiç patlatmadan biterse (nadir) burayı kontrol et
+            }
+
+            // ---- Mermi çarpışmaları ----
+            handleCollisions();
+
+            // ---- Power-Up'ları güncelle ----
+            updatePowerups();
+            updatePowerupTimer();
+
+            // ---- Efektler ----
+            updateExplosions();
+
+            // ---- Ateş etme cooldown ----
+            if (!canShoot) {
+                shootCooldown++;
+                if (shootCooldown > 5) {
+                    canShoot = true;
+                    shootCooldown = 0;
+                }
+            }
+        }
+
+        // ============================================================
+        //  8. ÇİZİM (RENDER)
+        // ============================================================
+        function draw() {
+            ctx.clearRect(0, 0, W, H);
+
+            // ---- Arkaplan ve Spiral ----
+            // Izgara efekti
+            ctx.strokeStyle = 'rgba(0, 212, 255, 0.05)';
+            ctx.lineWidth = 1;
+            for (let i = 0; i < 12; i++) {
+                const r = 40 + i * 25;
+                ctx.beginPath();
+                ctx.arc(centerX, centerY, r, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+
+            // Spiral çizgisi (yol)
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.15)';
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            for (let t = 0; t <= 1; t += 0.001) {
+                const pos = getSpiralPosition(t);
+                if (t === 0) ctx.moveTo(pos.x, pos.y);
+                else ctx.lineTo(pos.x, pos.y);
+            }
+            ctx.stroke();
+
+            // ---- Merkez (Kale / Asker) ----
+            const grad = ctx.createRadialGradient(centerX, centerY, 5, centerX, centerY, 35);
+            grad.addColorStop(0, '#00d4ff');
+            grad.addColorStop(0.5, '#0077be');
+            grad.addColorStop(1, 'rgba(0, 119, 190, 0.2)');
+            ctx.fillStyle = grad;
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, 35, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Asker karakteri (basit)
+            ctx.fillStyle = '#fff';
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, 18, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = '#1a1a2e';
+            ctx.font = '24px Arial';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText('⚔️', centerX, centerY + 2);
+
+            // Nişan çizgisi
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.2)';
+            ctx.lineWidth = 1;
+            ctx.setLineDash([5, 5]);
+            ctx.beginPath();
+            ctx.moveTo(centerX, centerY);
+            ctx.lineTo(mouseX, mouseY);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // ---- Power-Up'ları çiz ----
+            powerups.forEach(p => {
+                ctx.save();
+                ctx.translate(p.x, p.y);
+                ctx.rotate(p.angle);
+
+                // Parlak hale
+                const glow = ctx.createRadialGradient(0, 0, 2, 0, 0, p.radius + 8);
+                glow.addColorStop(0, 'rgba(255, 215, 0, 0.6)');
+                glow.addColorStop(1, 'rgba(255, 215, 0, 0)');
+                ctx.fillStyle = glow;
+                ctx.beginPath();
+                ctx.arc(0, 0, p.radius + 8, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Sembol
+                ctx.fillStyle = '#ffd700';
+                ctx.shadowBlur = 20;
+                ctx.shadowColor = '#ffd700';
+                ctx.beginPath();
+                ctx.arc(0, 0, p.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+                ctx.fillStyle = '#1a1a2e';
+                ctx.font = '16px Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                const icons = {
+                    'fireball': '🔥',
+                    'slow': '🐢',
+                    'multishot': '⚡',
+                    'heavy': '🔨',
+                    'wildcard': '🌈'
+                };
+                ctx.fillText(icons[p.type] || '?', 0, 2);
+                ctx.restore();
+            });
+
+            // ---- Blokları (Balls) çiz ----
+            balls.forEach((ball, index) => {
+                const pos = getSpiralPosition(ball.t);
+
+                // Gölge
+                ctx.shadowBlur = 15;
+                ctx.shadowColor = 'rgba(0,0,0,0.5)';
+
+                // Blok rengi
+                let color = ball.color;
+                if (ball.isShield && ball.health === 2) {
+                    color = '#888';
+                } else if (ball.isShield && ball.health === 1) {
+                    color = '#aaa';
+                } else if (ball.isSlime) {
+                    color = '#ff6b81';
+                }
+
+                // Işıltı
+                const grad2 = ctx.createRadialGradient(
+                    pos.x - 4, pos.y - 4, 2,
+                    pos.x, pos.y, ball.radius
+                );
+                grad2.addColorStop(0, lightenColor(color, 40));
+                grad2.addColorStop(1, color);
+                ctx.fillStyle = grad2;
+
+                ctx.beginPath();
+                ctx.arc(pos.x, pos.y, ball.radius, 0, Math.PI * 2);
+                ctx.fill();
+
+                // Çelik blok özel çizimi
+                if (ball.isShield) {
+                    ctx.strokeStyle = '#fff';
+                    ctx.lineWidth = 2;
+                    ctx.beginPath();
+                    ctx.arc(pos.x, pos.y, ball.radius - 3, 0, Math.PI * 2);
+                    ctx.stroke();
+                    if (ball.health === 1) {
+                        ctx.strokeStyle = '#ff6b6b';
+                        ctx.lineWidth = 3;
+                        ctx.beginPath();
+                        ctx.arc(pos.x, pos.y, ball.radius - 6, 0, Math.PI * 2);
+                        ctx.stroke();
+                    }
+                }
+
+                // Speedster işareti
+                if (ball.isSpeedster) {
+                    ctx.fillStyle = '#fff';
+                    ctx.font = '12px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('⚡', pos.x, pos.y);
+                }
+
+                // Slime işareti
+                if (ball.isSlime) {
+                    ctx.fillStyle = '#fff';
+                    ctx.font = '12px Arial';
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'middle';
+                    ctx.fillText('💧', pos.x, pos.y - 2);
+                }
+
+                // Bağlantı çizgisi (zincir)
+                if (index < balls.length - 1) {
+                    const nextPos = getSpiralPosition(balls[index + 1].t);
+                    ctx.strokeStyle = 'rgba(255,255,255,0.2)';
+                    ctx.lineWidth = 2;
+                    ctx.shadowBlur = 0;
+                    ctx.beginPath();
+                    ctx.moveTo(pos.x, pos.y);
+                    ctx.lineTo(nextPos.x, nextPos.y);
+                    ctx.stroke();
+                }
+                ctx.shadowBlur = 0;
+            });
+
+            // ---- Mermiler ----
+            bullets.forEach(b => {
+                const grad3 = ctx.createRadialGradient(
+                    b.x - 2, b.y - 2, 2,
+                    b.x, b.y, b.radius
+                );
+                if (b.isFireball) {
+                    grad3.addColorStop(0, '#ff6b35');
+                    grad3.addColorStop(1, '#ff2200');
+                } else if (b.isHeavy) {
+                    grad3.addColorStop(0, '#a29bfe');
+                    grad3.addColorStop(1, '#6c5ce7');
+                } else if (b.isWildcard) {
+                    grad3.addColorStop(0, '#ffd700');
+                    grad3.addColorStop(1, '#ff6b6b');
+                } else {
+                    grad3.addColorStop(0, '#fff');
+                    grad3.addColorStop(1, '#00d4ff');
+                }
+                ctx.fillStyle = grad3;
+                ctx.shadowBlur = 20;
+                ctx.shadowColor = b.isFireball ? '#ff4400' : '#00d4ff';
+                ctx.beginPath();
+                ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.shadowBlur = 0;
+
+                // Işık efekti
+                if (b.isFireball) {
+                    const glow2 = ctx.createRadialGradient(b.x, b.y, 2, b.x, b.y, b.radius * 3);
+                    glow2.addColorStop(0, 'rgba(255, 100, 0, 0.3)');
+                    glow2.addColorStop(1, 'rgba(255, 100, 0, 0)');
+                    ctx.fillStyle = glow2;
+                    ctx.beginPath();
+                    ctx.arc(b.x, b.y, b.radius * 3, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+            });
+
+            // ---- Patlama Efektleri ----
+            explosions.forEach(e => {
+                const alpha = e.life / e.maxLife;
+                ctx.globalAlpha = alpha;
+                ctx.fillStyle = e.color;
+                ctx.shadowBlur = 10;
+                ctx.shadowColor = e.color;
+                ctx.beginPath();
+                ctx.arc(e.x, e.y, e.radius * alpha, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 1;
+                ctx.shadowBlur = 0;
+            });
+
+            // ---- Power-Up aktifse ekran kenarında göster ----
+            if (activePowerup) {
+                ctx.fillStyle = 'rgba(255, 215, 0, 0.1)';
+                ctx.fillRect(0, 0, W, H);
+            }
+
+            // ---- UI Bilgileri ----
+            ctx.fillStyle = 'rgba(255,255,255,0.3)';
+            ctx.font = '12px Arial';
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'bottom';
+            ctx.fillText(`Blok: ${balls.length} | Mermi: ${bullets.length}`, 10, H - 10);
+        }
+
+        // ============================================================
+        //  9. YARDIMCI FONKSİYONLAR
+        // ============================================================
+        function lightenColor(color, percent) {
+            // Basit renk açma
+            const num = parseInt(color.replace('#', ''), 16);
+            const amt = Math.round(2.55 * percent);
+            const R = Math.min(255, (num >> 16) + amt);
+            const G = Math.min(255, ((num >> 8) & 0x00FF) + amt);
+            const B = Math.min(255, (num & 0x0000FF) + amt);
+            return `#${(1 << 24 | R << 16 | G << 8 | B).toString(16).slice(1)}`;
+        }
+
+        function updateUI() {
+            livesSpan.textContent = lives;
+            scoreSpan.textContent = score;
+            waveSpan.textContent = wave;
+        }
+
+        // ============================================================
+        //  10. OLAY DİNLEYİCİLER
+        // ============================================================
+        canvas.addEventListener('mousemove', (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            mouseX = (e.clientX - rect.left) * scaleX;
+            mouseY = (e.clientY - rect.top) * scaleY;
+        });
+
+        canvas.addEventListener('click', (e) => {
+            e.preventDefault();
+            shoot();
+        });
+
+        // Dokunmatik destek (mobil)
+        canvas.addEventListener('touchmove', (e) => {
+            e.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            const touch = e.touches[0];
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            mouseX = (touch.clientX - rect.left) * scaleX;
+            mouseY = (touch.clientY - rect.top) * scaleY;
+        }, { passive: false });
+
+        canvas.addEventListener('touchstart', (e) => {
+            e.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            const touch = e.touches[0];
+            const scaleX = canvas.width / rect.width;
+            const scaleY = canvas.height / rect.height;
+            mouseX = (touch.clientX - rect.left) * scaleX;
+            mouseY = (touch.clientY - rect.top) * scaleY;
+            shoot();
+        }, { passive: false });
+
+        // ============================================================
+        //  11. OYUNU BAŞLAT
+        // ============================================================
+        generateWave();
+        updateUI();
+
+        function gameLoop() {
+            update();
+            draw();
+            requestAnimationFrame(gameLoop);
+        }
+
+        gameLoop();
+
+        // Konsola yardım mesajı
+        console.log('🔥 KALEİÇİ - Core Siege oyunu başladı!');
+        console.log('🎯 Fare ile nişan al ve tıkla ateş et!');
+        console.log('💡 Aynı renk 3 blok yan yana patlar!');
+        console.log('⚡ Power-Up\'ları topla!');
+    </script>
+
+</body>
+</html>
